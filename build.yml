@@ -1,0 +1,517 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Write project files
+        run: |
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "TrackpadKeyboard"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.trackpadkeyboard"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.example.trackpadkeyboard"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release { isMinifyEnabled = false }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="true"
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".TrackpadIME"
+                      android:label="@string/ime_name"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_INPUT_METHOD">
+                      <intent-filter>
+                          <action android:name="android.view.InputMethod" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.view.im"
+                          android:resource="@xml/method" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/method.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+              android:settingsActivity="com.example.trackpadkeyboard.MainActivity">
+              <subtype
+                  android:label="English (US)"
+                  android:imeSubtypeLocale="en_US"
+                  android:imeSubtypeMode="keyboard" />
+          </input-method>
+          EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">Trackpad Keyboard</string>
+              <string name="ime_name">Trackpad Keyboard</string>
+          </resources>
+          EOF
+          mkdir -p app/src/main/java/com/example/trackpadkeyboard
+          cat > app/src/main/java/com/example/trackpadkeyboard/MainActivity.kt <<'EOF'
+          package com.example.trackpadkeyboard
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          /** Tiny setup screen: enable the keyboard, switch to it, and test it. */
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val pad = (20 * resources.displayMetrics.density).toInt()
+
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad * 3, pad, pad)
+                  }
+
+                  fun button(label: String, onClick: () -> Unit) = Button(this).apply {
+                      text = label
+                      setOnClickListener { onClick() }
+                  }
+
+                  layout.addView(TextView(this).apply {
+                      text = "Trackpad Keyboard\n\n" +
+                          "1. Enable it in system settings.\n" +
+                          "2. Switch to it.\n" +
+                          "3. Long-press the space bar, then drag to move the cursor."
+                      textSize = 16f
+                  })
+                  layout.addView(button("1. Enable keyboard") {
+                      startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                  })
+                  layout.addView(button("2. Switch keyboard") {
+                      (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+                  })
+                  layout.addView(EditText(this).apply {
+                      hint = "Try it here"
+                      minLines = 4
+                      gravity = Gravity.TOP
+                  })
+                  setContentView(layout)
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/example/trackpadkeyboard
+          cat > app/src/main/java/com/example/trackpadkeyboard/TrackpadIME.kt <<'EOF'
+          package com.example.trackpadkeyboard
+
+          import android.annotation.SuppressLint
+          import android.content.res.Configuration
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.StateListDrawable
+          import android.inputmethodservice.InputMethodService
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.HapticFeedbackConstants
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewConfiguration
+          import android.view.inputmethod.EditorInfo
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import kotlin.math.hypot
+
+          /**
+           * Minimal QWERTY keyboard with an iOS-style space bar trackpad:
+           * long-press the space bar, then drag to move the cursor in any direction.
+           */
+          class TrackpadIME : InputMethodService() {
+
+              // ---- Trackpad tuning (tweak to taste) ----
+              private val longPressMs = 350L
+              private val stepX by lazy { dp(9) }    // finger travel (px) per character
+              private val stepY by lazy { dp(22) }   // finger travel (px) per line
+
+              private val handler = Handler(Looper.getMainLooper())
+              private lateinit var root: LinearLayout
+              private val keyViews = mutableListOf<View>()
+              private var spaceView: View? = null
+
+              private var shifted = false
+              private var symbols = false
+              private var multiLine = false
+              private var trackpad = false
+
+              private var downX = 0f
+              private var downY = 0f
+              private var lastX = 0f
+              private var lastY = 0f
+              private var accX = 0f
+              private var accY = 0f
+              private var moved = false
+
+              // ---- Theme ----
+              private val night: Boolean
+                  get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                      Configuration.UI_MODE_NIGHT_YES
+              private val bgColor get() = Color.parseColor(if (night) "#1B1B1F" else "#D3D6DC")
+              private val keyColor get() = Color.parseColor(if (night) "#3A3A40" else "#FFFFFF")
+              private val specialColor get() = Color.parseColor(if (night) "#2A2A2F" else "#AEB3BC")
+              private val pressedColor get() = Color.parseColor(if (night) "#5A5A62" else "#B8BDC7")
+              private val textColorValue get() = if (night) Color.WHITE else Color.BLACK
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              // ---- Lifecycle ----
+              override fun onCreateInputView(): View {
+                  root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(bgColor)
+                      setPadding(dp(3), dp(4), dp(3), dp(6))
+                  }
+                  render()
+                  return root
+              }
+
+              override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+                  super.onStartInputView(info, restarting)
+                  val cls = info.inputType and InputType.TYPE_MASK_CLASS
+                  symbols = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
+                  multiLine = (info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+                  shifted = capsWanted(info)
+                  trackpad = false
+                  if (::root.isInitialized) render()
+              }
+
+              override fun onFinishInputView(finishingInput: Boolean) {
+                  super.onFinishInputView(finishingInput)
+                  handler.removeCallbacksAndMessages(null)
+                  trackpad = false
+              }
+
+              // ---- Layout ----
+              private fun render() {
+                  root.removeAllViews()
+                  keyViews.clear()
+                  root.addView(row(if (symbols) "1234567890" else "qwertyuiop"))
+                  root.addView(row(if (symbols) "-/:;()\$&@\"" else "asdfghjkl", pad = !symbols))
+                  root.addView(thirdRow())
+                  root.addView(bottomRow())
+              }
+
+              private fun spacer(weight: Float) = View(this).apply {
+                  layoutParams = LinearLayout.LayoutParams(0, 1, weight)
+              }
+
+              private fun row(chars: String, pad: Boolean = false) = LinearLayout(this).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  if (pad) addView(spacer(0.5f))
+                  chars.forEach { addView(charKey(it)) }
+                  if (pad) addView(spacer(0.5f))
+              }
+
+              private fun thirdRow() = LinearLayout(this).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  if (symbols) addView(spacer(1.5f)) else addView(shiftKey())
+                  (if (symbols) "#%+=*'?" else "zxcvbnm").forEach { addView(charKey(it)) }
+                  addView(backspaceKey())
+              }
+
+              private fun bottomRow() = LinearLayout(this).apply {
+                  orientation = LinearLayout.HORIZONTAL
+                  addView(keyView(if (symbols) "ABC" else "123", 1.5f, special = true).also {
+                      it.textSize = 15f
+                      it.setOnClickListener { symbols = !symbols; render() }
+                  })
+                  addView(charKey(','))
+                  addView(spaceKey())
+                  addView(charKey('.'))
+                  addView(keyView("\u21B5", 1.5f, special = true).also {
+                      it.setOnClickListener { pressEnter() }
+                  })
+              }
+
+              // ---- Key builders ----
+              private fun keyView(label: String, weight: Float = 1f, special: Boolean = false): TextView =
+                  TextView(this).apply {
+                      text = label
+                      gravity = Gravity.CENTER
+                      textSize = 20f
+                      setTextColor(textColorValue)
+                      background = keyBackground(special)
+                      layoutParams = LinearLayout.LayoutParams(0, dp(48), weight).apply {
+                          setMargins(dp(3), dp(4), dp(3), dp(4))
+                      }
+                      keyViews.add(this)
+                  }
+
+              private fun keyBackground(special: Boolean): StateListDrawable {
+                  fun shape(c: Int) = GradientDrawable().apply {
+                      cornerRadius = dp(6).toFloat()
+                      setColor(c)
+                  }
+                  return StateListDrawable().apply {
+                      addState(intArrayOf(android.R.attr.state_pressed), shape(pressedColor))
+                      addState(intArrayOf(), shape(if (special) specialColor else keyColor))
+                  }
+              }
+
+              private fun charKey(c: Char): TextView {
+                  val label = if (shifted && !symbols) c.uppercaseChar().toString() else c.toString()
+                  return keyView(label).also { k -> k.setOnClickListener { typeText(label) } }
+              }
+
+              private fun shiftKey() =
+                  keyView(if (shifted) "\u2B06" else "\u21E7", 1.5f, special = !shifted).also {
+                      it.setOnClickListener { shifted = !shifted; render() }
+                  }
+
+              @SuppressLint("ClickableViewAccessibility")
+              private fun backspaceKey(): TextView {
+                  val k = keyView("\u232B", 1.5f, special = true)
+                  val repeat = object : Runnable {
+                      override fun run() {
+                          sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                          handler.postDelayed(this, 45)
+                      }
+                  }
+                  k.setOnTouchListener { v, e ->
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              v.isPressed = true
+                              sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                              handler.postDelayed(repeat, 400)
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              v.isPressed = false
+                              handler.removeCallbacks(repeat)
+                              updateShift()
+                          }
+                      }
+                      true
+                  }
+                  return k
+              }
+
+              private fun spaceKey(): TextView {
+                  val k = keyView("space", 5f)
+                  k.textSize = 14f
+                  spaceView = k
+                  attachSpaceGesture(k)
+                  return k
+              }
+
+              // ---- Space bar trackpad ----
+              @SuppressLint("ClickableViewAccessibility")
+              private fun attachSpaceGesture(v: View) {
+                  val slop = ViewConfiguration.get(this).scaledTouchSlop
+                  val enter = Runnable { startTrackpad(v) }
+
+                  v.setOnTouchListener { view, e ->
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              downX = e.rawX; downY = e.rawY
+                              lastX = downX; lastY = downY
+                              accX = 0f; accY = 0f
+                              moved = false
+                              view.isPressed = true
+                              handler.postDelayed(enter, longPressMs)
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              if (trackpad) {
+                                  accX += e.rawX - lastX
+                                  accY += e.rawY - lastY
+                                  emitCursorMoves()
+                              } else if (hypot(e.rawX - downX, e.rawY - downY) > slop) {
+                                  moved = true
+                                  handler.removeCallbacks(enter)
+                              }
+                              lastX = e.rawX; lastY = e.rawY
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              handler.removeCallbacks(enter)
+                              view.isPressed = false
+                              if (trackpad) stopTrackpad() else if (!moved) typeText(" ")
+                          }
+                          MotionEvent.ACTION_CANCEL -> {
+                              handler.removeCallbacks(enter)
+                              view.isPressed = false
+                              if (trackpad) stopTrackpad()
+                          }
+                      }
+                      true
+                  }
+              }
+
+              private fun startTrackpad(v: View) {
+                  trackpad = true
+                  accX = 0f; accY = 0f
+                  v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                  // Blank out the keys, like iOS does.
+                  keyViews.forEach { it.alpha = if (it === spaceView) 1f else 0.25f }
+              }
+
+              private fun stopTrackpad() {
+                  trackpad = false
+                  keyViews.forEach { it.alpha = 1f }
+              }
+
+              private fun emitCursorMoves() {
+                  while (accX >= stepX) { moveHorizontal(+1); accX -= stepX }
+                  while (accX <= -stepX) { moveHorizontal(-1); accX += stepX }
+                  if (multiLine) {
+                      while (accY >= stepY) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN); accY -= stepY }
+                      while (accY <= -stepY) { sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP); accY += stepY }
+                  } else {
+                      accY = 0f // single-line fields: vertical arrows would shift focus, so ignore
+                  }
+              }
+
+              /** Skips the move at text boundaries so the key event can't bounce focus to another view. */
+              private fun moveHorizontal(dir: Int) {
+                  val ic = currentInputConnection ?: return
+                  if (dir < 0) {
+                      if (ic.getTextBeforeCursor(1, 0).isNullOrEmpty()) return
+                      sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+                  } else {
+                      if (ic.getTextAfterCursor(1, 0).isNullOrEmpty()) return
+                      sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+                  }
+              }
+
+              // ---- Text input ----
+              private fun typeText(s: String) {
+                  currentInputConnection?.commitText(s, 1)
+                  updateShift()
+              }
+
+              private fun capsWanted(info: EditorInfo): Boolean =
+                  (currentInputConnection?.getCursorCapsMode(info.inputType) ?: 0) != 0
+
+              private fun updateShift() {
+                  if (symbols) return
+                  val info = currentInputEditorInfo ?: return
+                  val want = capsWanted(info)
+                  if (want != shifted) {
+                      shifted = want
+                      render()
+                  }
+              }
+
+              private fun pressEnter() {
+                  val ic = currentInputConnection ?: return
+                  val info = currentInputEditorInfo ?: return
+                  val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+                  val noAction = (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0 ||
+                      action == EditorInfo.IME_ACTION_NONE ||
+                      action == EditorInfo.IME_ACTION_UNSPECIFIED
+                  if (noAction) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER) else ic.performEditorAction(action)
+              }
+          }
+          EOF
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Keep a copy as a build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrackpadKeyboard-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish APK to a Release
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk TrackpadKeyboard.apk
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest TrackpadKeyboard.apk --title "Trackpad Keyboard" --notes "Latest debug build"
